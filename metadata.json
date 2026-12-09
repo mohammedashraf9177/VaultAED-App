@@ -1,0 +1,6 @@
+{
+  "name": "VaultAED",
+  "description": "Offline-first personal expense, savings, and debt manager with Liquid Glass UI, 1-tap AED/INR/USD conversion, hybrid AI + local habit categorization, and manual JSON/CSV backup.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
