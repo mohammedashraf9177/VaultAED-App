@@ -11,9 +11,11 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
@@ -48,6 +50,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -103,7 +107,11 @@ fun ClearLedgerApp(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val smartCategoryStatus by viewModel.smartCategoryStatus.collectAsStateWithLifecycle()
 
-    var currentTab by remember { mutableStateOf(LedgerTab.HOME) }
+    var currentTabName by rememberSaveable { mutableStateOf(LedgerTab.HOME.name) }
+    val currentTab = remember(currentTabName) {
+        LedgerTab.entries.firstOrNull { it.name == currentTabName } ?: LedgerTab.HOME
+    }
+    val saveableStateHolder = rememberSaveableStateHolder()
     var showEditRatesDialog by remember { mutableStateOf(false) }
     var pendingRestoreData by remember { mutableStateOf<ParsedBackupData?>(null) }
 
@@ -113,7 +121,7 @@ fun ClearLedgerApp(
 
     // Return to Home tab on Android system back press when viewing a secondary tab
     BackHandler(enabled = currentTab != LedgerTab.HOME) {
-        currentTab = LedgerTab.HOME
+        currentTabName = LedgerTab.HOME.name
     }
 
     LaunchedEffect(state.statusMessage) {
@@ -225,8 +233,14 @@ fun ClearLedgerApp(
                         onTogglePrivacy = { viewModel.togglePrivacy() }
                     )
 
-                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                        when (currentTab) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .imePadding()
+                    ) {
+                        saveableStateHolder.SaveableStateProvider(key = currentTab.name) {
+                            when (currentTab) {
                             LedgerTab.HOME -> HomeScreen(
                                 state = state,
                                 smartCategoryStatus = smartCategoryStatus,
@@ -315,6 +329,7 @@ fun ClearLedgerApp(
                                 }
                             )
                         }
+                        }
                     }
                 }
             }
@@ -338,7 +353,7 @@ fun ClearLedgerApp(
                                 val selected = tab == currentTab
                                 NavigationRailItem(
                                     selected = selected,
-                                    onClick = { currentTab = tab },
+                                    onClick = { currentTabName = tab.name },
                                     icon = {
                                         Icon(
                                             imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
@@ -358,7 +373,10 @@ fun ClearLedgerApp(
                             }
                         }
                         Box(
-                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .consumeWindowInsets(innerPadding),
                             contentAlignment = Alignment.TopCenter
                         ) {
                             contentArea(Modifier)
@@ -380,7 +398,7 @@ fun ClearLedgerApp(
                                 val selected = tab == currentTab
                                 NavigationBarItem(
                                     selected = selected,
-                                    onClick = { currentTab = tab },
+                                    onClick = { currentTabName = tab.name },
                                     icon = {
                                         Icon(
                                             imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
@@ -407,7 +425,11 @@ fun ClearLedgerApp(
                         }
                     }
                 ) { innerPadding ->
-                    contentArea(Modifier.padding(bottom = innerPadding.calculateBottomPadding()))
+                    contentArea(
+                        Modifier
+                            .padding(bottom = innerPadding.calculateBottomPadding())
+                            .consumeWindowInsets(innerPadding)
+                    )
                 }
             }
         }

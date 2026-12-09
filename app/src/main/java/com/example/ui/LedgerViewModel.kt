@@ -295,31 +295,39 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         onCategorySuggested: (String) -> Unit
     ) {
         categorizeJob?.cancel()
-        if (type != TransactionType.EXPENSE && type != TransactionType.INCOME) {
-            _smartCategoryStatus.value = SmartCategoryUiStatus()
-            return
-        }
-        if (rawNote.trim().length < 2) {
-            _smartCategoryStatus.value = SmartCategoryUiStatus()
-            return
-        }
+        try {
+            if (type != TransactionType.EXPENSE && type != TransactionType.INCOME) {
+                _smartCategoryStatus.value = SmartCategoryUiStatus()
+                return
+            }
+            if (rawNote.trim().length < 2) {
+                _smartCategoryStatus.value = SmartCategoryUiStatus()
+                return
+            }
 
-        // Step 1: Immediate offline local habit lookup
-        val localMatch = repository.matchLocalHabit(rawNote, type, uiState.value.habits)
-        if (localMatch != null) {
+            // Step 1: Immediate offline local habit lookup
+            val localMatch = repository.matchLocalHabit(rawNote, type, uiState.value.habits)
+            if (localMatch != null) {
+                _smartCategoryStatus.value = SmartCategoryUiStatus(
+                    state = CategorizerBadgeState.MATCHED_HABIT,
+                    suggestedCategory = localMatch.category,
+                    detail = "Habit memory"
+                )
+                onCategorySuggested(localMatch.category)
+                return
+            }
+
+            // Step 2: Debounced (600ms) online Gemini AI categorization with strict Throwable guard
+            categorizeJob = viewModelScope.launch {
+                delay(600L)
+                runOnlineCategorization(rawNote, type, onCategorySuggested)
+            }
+        } catch (t: Throwable) {
+            android.util.Log.e("LedgerViewModel", "Note categorization error; falling back offline", t)
             _smartCategoryStatus.value = SmartCategoryUiStatus(
-                state = CategorizerBadgeState.MATCHED_HABIT,
-                suggestedCategory = localMatch.category,
-                detail = "Habit memory"
+                state = CategorizerBadgeState.OFFLINE_NO_HABIT,
+                detail = "Offline — pick once to remember"
             )
-            onCategorySuggested(localMatch.category)
-            return
-        }
-
-        // Step 2: Debounced online Gemini AI categorization via Firebase AI Logic
-        categorizeJob = viewModelScope.launch {
-            delay(650L)
-            runOnlineCategorization(rawNote, type, onCategorySuggested)
         }
     }
 
@@ -329,19 +337,27 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         onCategorySuggested: (String) -> Unit
     ) {
         categorizeJob?.cancel()
-        if (rawNote.trim().length < 2) return
-        val localMatch = repository.matchLocalHabit(rawNote, type, uiState.value.habits)
-        if (localMatch != null) {
+        try {
+            if (rawNote.trim().length < 2) return
+            val localMatch = repository.matchLocalHabit(rawNote, type, uiState.value.habits)
+            if (localMatch != null) {
+                _smartCategoryStatus.value = SmartCategoryUiStatus(
+                    state = CategorizerBadgeState.MATCHED_HABIT,
+                    suggestedCategory = localMatch.category,
+                    detail = "Habit memory"
+                )
+                onCategorySuggested(localMatch.category)
+                return
+            }
+            categorizeJob = viewModelScope.launch {
+                runOnlineCategorization(rawNote, type, onCategorySuggested)
+            }
+        } catch (t: Throwable) {
+            android.util.Log.e("LedgerViewModel", "Manual categorization error; falling back offline", t)
             _smartCategoryStatus.value = SmartCategoryUiStatus(
-                state = CategorizerBadgeState.MATCHED_HABIT,
-                suggestedCategory = localMatch.category,
-                detail = "Habit memory"
+                state = CategorizerBadgeState.OFFLINE_NO_HABIT,
+                detail = "Offline — pick once to remember"
             )
-            onCategorySuggested(localMatch.category)
-            return
-        }
-        categorizeJob = viewModelScope.launch {
-            runOnlineCategorization(rawNote, type, onCategorySuggested)
         }
     }
 
@@ -372,21 +388,45 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
                     )
                     onCategorySuggested(res.category)
                 }
-                is CategorizationResult.OfflineNoHabit -> {
-                    _smartCategoryStatus.value = SmartCategoryUiStatus(
-                        state = CategorizerBadgeState.OFFLINE_NO_HABIT,
-                        detail = "Offline — pick once to remember"
-                    )
-                }
+                is CategorizationResult.OfflineNoHabit,
                 is CategorizationResult.AiError -> {
-                    _smartCategoryStatus.value = SmartCategoryUiStatus(
-                        state = CategorizerBadgeState.ERROR,
-                        detail = res.message
-                    )
+                    // Safely fall back to local offline habit memory
+                    val fallbackHabit = repository.matchLocalHabit(rawNote, type, uiState.value.habits)
+                    if (fallbackHabit != null) {
+                        _smartCategoryStatus.value = SmartCategoryUiStatus(
+                            state = CategorizerBadgeState.MATCHED_HABIT,
+                            suggestedCategory = fallbackHabit.category,
+                            detail = "Habit memory"
+                        )
+                        onCategorySuggested(fallbackHabit.category)
+                    } else {
+                        _smartCategoryStatus.value = SmartCategoryUiStatus(
+                            state = CategorizerBadgeState.OFFLINE_NO_HABIT,
+                            detail = "Offline — pick once to remember"
+                        )
+                    }
                 }
             }
         } catch (e: CancellationException) {
             throw e
+        } catch (t: Throwable) {
+            android.util.Log.e("LedgerViewModel", "AI categorization failed safely", t)
+            val fallbackHabit = runCatching {
+                repository.matchLocalHabit(rawNote, type, uiState.value.habits)
+            }.getOrNull()
+            if (fallbackHabit != null) {
+                _smartCategoryStatus.value = SmartCategoryUiStatus(
+                    state = CategorizerBadgeState.MATCHED_HABIT,
+                    suggestedCategory = fallbackHabit.category,
+                    detail = "Habit memory"
+                )
+                onCategorySuggested(fallbackHabit.category)
+            } else {
+                _smartCategoryStatus.value = SmartCategoryUiStatus(
+                    state = CategorizerBadgeState.OFFLINE_NO_HABIT,
+                    detail = "Offline — pick once to remember"
+                )
+            }
         }
     }
 

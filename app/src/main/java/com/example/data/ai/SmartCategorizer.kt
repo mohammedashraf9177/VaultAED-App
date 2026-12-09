@@ -112,13 +112,16 @@ class SmartCategorizer(private val context: Context) {
         }
     }
 
-    fun isNetworkOnline(): Boolean {
+    fun isNetworkOnline(): Boolean = try {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-            ?: return false
-        val activeNetwork = cm.activeNetwork ?: return false
-        val capabilities = cm.getNetworkCapabilities(activeNetwork) ?: return false
-        return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+        val activeNetwork = cm?.activeNetwork
+        val capabilities = if (activeNetwork != null) cm.getNetworkCapabilities(activeNetwork) else null
+        capabilities != null &&
+            capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
             capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    } catch (t: Throwable) {
+        Log.w(TAG, "Unable to inspect network state; treating as offline", t)
+        false
     }
 
     private fun buildSchema(categories: List<String>) = Schema.obj(
@@ -188,10 +191,10 @@ class SmartCategorizer(private val context: Context) {
         createModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, LedgerCategories.incomeCategories, TransactionType.INCOME)
     }
 
-    private fun isTransientAiFailure(e: Exception): Boolean {
-        if (e is RequestTimeoutException || e is QuotaExceededException) return true
-        if (e is ServerException) {
-            val message = e.message.orEmpty().lowercase()
+    private fun isTransientAiFailure(t: Throwable): Boolean {
+        if (t is RequestTimeoutException || t is QuotaExceededException) return true
+        if (t is ServerException) {
+            val message = t.message.orEmpty().lowercase()
             if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
                 return false
             }
@@ -202,41 +205,45 @@ class SmartCategorizer(private val context: Context) {
     }
 
     private suspend fun <T> runWithFallback(
-        primary: GenerativeModel,
-        fallback: GenerativeModel,
+        primary: () -> GenerativeModel,
+        fallback: () -> GenerativeModel,
         block: suspend (GenerativeModel) -> T
     ): T {
         try {
-            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary) }
+            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary()) }
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
             Log.w(TAG, "Primary model timed out; falling back", e)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            if (!isTransientAiFailure(e)) throw e
-            Log.w(TAG, "Primary model hit transient error; falling back", e)
+        } catch (t: Throwable) {
+            if (!isTransientAiFailure(t)) throw t
+            Log.w(TAG, "Primary model hit transient error; falling back", t)
         }
-        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
+        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback()) }
     }
 
     suspend fun categorizeOnline(
         rawNote: String,
         type: TransactionType
     ): CategorizationResult {
-        if (type != TransactionType.EXPENSE && type != TransactionType.INCOME) {
-            return CategorizationResult.FromAi(LedgerCategories.categoriesFor(type).first())
-        }
-        if (!isNetworkOnline()) {
-            return CategorizationResult.OfflineNoHabit
-        }
-
-        val validCategories = LedgerCategories.categoriesFor(type)
-        val primary = if (type == TransactionType.EXPENSE) primaryExpenseModel else primaryIncomeModel
-        val fallback = if (type == TransactionType.EXPENSE) fallbackExpenseModel else fallbackIncomeModel
-
         return try {
-            val jsonString = runWithFallback(primary, fallback) { model ->
+            if (type != TransactionType.EXPENSE && type != TransactionType.INCOME) {
+                return CategorizationResult.FromAi(LedgerCategories.categoriesFor(type).first())
+            }
+            if (!isNetworkOnline()) {
+                return CategorizationResult.OfflineNoHabit
+            }
+
+            val validCategories = LedgerCategories.categoriesFor(type)
+            val primaryProvider: () -> GenerativeModel = {
+                if (type == TransactionType.EXPENSE) primaryExpenseModel else primaryIncomeModel
+            }
+            val fallbackProvider: () -> GenerativeModel = {
+                if (type == TransactionType.EXPENSE) fallbackExpenseModel else fallbackIncomeModel
+            }
+
+            val jsonString = runWithFallback(primaryProvider, fallbackProvider) { model ->
                 val buffer = StringBuilder()
                 model.generateContentStream("Transaction note: \"$rawNote\"").collect { chunk ->
                     buffer.append(chunk.text.orEmpty())
@@ -244,24 +251,24 @@ class SmartCategorizer(private val context: Context) {
                 buffer.toString()
             }
             if (jsonString.isBlank()) {
-                CategorizationResult.AiError("AI returned an empty categorization response.")
+                CategorizationResult.OfflineNoHabit
             } else {
                 val json = JSONObject(jsonString)
                 val picked = json.optString("category", "")
                 if (picked in validCategories) {
                     CategorizationResult.FromAi(picked)
                 } else {
-                    CategorizationResult.AiError("AI returned unrecognized category.")
+                    CategorizationResult.OfflineNoHabit
                 }
             }
         } catch (e: TimeoutCancellationException) {
-            Log.e(TAG, "AI categorization timed out", e)
-            CategorizationResult.AiError("AI categorization timed out. Select a category manually to save it for offline use.")
+            Log.e(TAG, "AI categorization timed out; falling back to offline habit memory", e)
+            CategorizationResult.OfflineNoHabit
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            Log.e(TAG, "AI categorization failed", e)
-            CategorizationResult.AiError(e.localizedMessage ?: "Unable to reach AI categorizer.")
+        } catch (t: Throwable) {
+            Log.e(TAG, "AI categorization failed safely; falling back to offline habit memory", t)
+            CategorizationResult.OfflineNoHabit
         }
     }
 }

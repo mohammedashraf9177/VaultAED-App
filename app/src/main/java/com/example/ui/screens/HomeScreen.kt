@@ -13,12 +13,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -47,6 +49,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -107,21 +110,25 @@ fun HomeScreen(
     ) -> Unit,
     onDeleteTransaction: (Long) -> Unit
 ) {
-    // Fast Entry Form State
-    var entryType by remember { mutableStateOf(TransactionType.EXPENSE) }
-    var amountText by remember { mutableStateOf("") }
-    var noteText by remember { mutableStateOf("") }
-    var selectedCategory by remember { mutableStateOf(LedgerCategories.expenseCategories.first()) }
-    var selectedAccount by remember { mutableStateOf(AccountType.CARD) }
-    var selectedToAccount by remember { mutableStateOf(AccountType.CASH) }
-    var selectedGoalId by remember { mutableStateOf<Long?>(null) }
-    var selectedDateEpochDay by remember { mutableLongStateOf(DateUtils.todayEpochDay()) }
+    // Fast Entry Form State persisted across config changes, IME events, and tab switches
+    var entryTypeName by rememberSaveable { mutableStateOf(TransactionType.EXPENSE.name) }
+    val entryType = remember(entryTypeName) { TransactionType.fromName(entryTypeName) }
+    var amountText by rememberSaveable { mutableStateOf("") }
+    var noteText by rememberSaveable { mutableStateOf("") }
+    var selectedCategory by rememberSaveable { mutableStateOf(LedgerCategories.expenseCategories.first()) }
+    var selectedAccountName by rememberSaveable { mutableStateOf(AccountType.CARD.name) }
+    val selectedAccount = remember(selectedAccountName) { AccountType.fromName(selectedAccountName) }
+    var selectedToAccountName by rememberSaveable { mutableStateOf(AccountType.CASH.name) }
+    val selectedToAccount = remember(selectedToAccountName) { AccountType.fromName(selectedToAccountName) }
+    var selectedGoalId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var selectedDateEpochDay by rememberSaveable { mutableLongStateOf(DateUtils.todayEpochDay()) }
     var showDatePicker by remember { mutableStateOf(false) }
     var formError by remember { mutableStateOf<String?>(null) }
 
     // Search & Type Filter State
-    var searchQuery by remember { mutableStateOf("") }
-    var filterType by remember { mutableStateOf<TransactionType?>(null) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var filterTypeName by rememberSaveable { mutableStateOf<String?>(null) }
+    val filterType = remember(filterTypeName) { filterTypeName?.let { TransactionType.fromName(it) } }
 
     // Edit & Delete Dialog State
     var editingRecord by remember { mutableStateOf<TransactionEntity?>(null) }
@@ -203,13 +210,13 @@ fun HomeScreen(
                     selected = entryType,
                     labelFor = { it.label },
                     onSelect = { newType ->
-                        entryType = newType
+                        entryTypeName = newType.name
                         selectedCategory = LedgerCategories.categoriesFor(newType).first()
                         if (newType == TransactionType.SAVE_ASIDE && selectedAccount == AccountType.SAVINGS) {
-                            selectedAccount = AccountType.CARD
+                            selectedAccountName = AccountType.CARD.name
                         }
                         if (newType == TransactionType.TRANSFER && selectedToAccount == selectedAccount) {
-                            selectedToAccount = AccountType.entries.first { it != selectedAccount }
+                            selectedToAccountName = AccountType.entries.first { it != selectedAccount }.name
                         }
                         formError = null
                         onResetSmartCategory()
@@ -368,9 +375,9 @@ fun HomeScreen(
                     selected = if (selectedAccount in availableSourceAccounts) selectedAccount else availableSourceAccounts.first(),
                     labelFor = { it.label },
                     onSelect = { acc ->
-                        selectedAccount = acc
+                        selectedAccountName = acc.name
                         if (entryType == TransactionType.TRANSFER && selectedToAccount == acc) {
-                            selectedToAccount = AccountType.entries.first { it != acc }
+                            selectedToAccountName = AccountType.entries.first { it != acc }.name
                         }
                     }
                 )
@@ -389,7 +396,7 @@ fun HomeScreen(
                         options = destOptions,
                         selected = validDest,
                         labelFor = { it.label },
-                        onSelect = { selectedToAccount = it }
+                        onSelect = { selectedToAccountName = it.name }
                     )
                 }
 
@@ -491,13 +498,13 @@ fun HomeScreen(
                     FilterChipPill(
                         label = "All",
                         selected = filterType == null,
-                        onClick = { filterType = null }
+                        onClick = { filterTypeName = null }
                     )
                     TransactionType.entries.forEach { t ->
                         FilterChipPill(
                             label = t.label,
                             selected = filterType == t,
-                            onClick = { filterType = t }
+                            onClick = { filterTypeName = t.name }
                         )
                     }
                 }
@@ -913,10 +920,14 @@ fun EditTransactionDialog(
             shape = RoundedCornerShape(24.dp),
             color = SolidWhite,
             border = BorderStroke(1.dp, ControlBorder),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .imePadding()
         ) {
             Column(
-                modifier = Modifier.padding(20.dp),
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
